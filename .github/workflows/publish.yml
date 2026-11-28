@@ -10,6 +10,10 @@ on:
 
 permissions:
   contents: read
+  packages: write
+  security-events: write
+  id-token: write
+  attestations: write
 
 env:
   REGISTRY: ghcr.io
@@ -30,6 +34,30 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore
 
+      - name: Scan .NET dependencies for vulnerabilities
+        run: dotnet list package --vulnerable --include-transitive > dotnet-vulnerabilities.txt
+
+      - name: Upload .NET vulnerability report
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-vulnerabilities
+          path: dotnet-vulnerabilities.txt
+
+      - name: Scan backend files with Trivy
+        uses: aquasecurity/trivy-action@v0.33.1
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-backend.sarif
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+
+      - name: Upload backend Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-backend.sarif
+
       - name: Check code formatting
         run: dotnet format UrlShortener.csproj --verify-no-changes --no-restore
 
@@ -42,6 +70,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      security-events: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout repository
@@ -68,7 +99,51 @@ jobs:
             type=sha,prefix=
             type=raw,value=latest,enable={{is_default_branch}}
 
+      - name: Build image for local vulnerability scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.optimized
+          load: true
+          tags: url-shortener:scan
+          cache-from: type=gha
+
+      - name: Scan container image with Trivy
+        uses: aquasecurity/trivy-action@v0.33.1
+        with:
+          image-ref: url-shortener:scan
+          format: sarif
+          output: trivy-container.sarif
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: true
+
+      - name: Upload container Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-container.sarif
+
+      - name: Upload container vulnerability report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-container-report
+          path: trivy-container.sarif
+
+      - name: Generate container SBOM
+        uses: aquasecurity/trivy-action@v0.33.1
+        with:
+          image-ref: url-shortener:scan
+          format: cyclonedx
+          output: url-shortener-sbom.cdx.json
+
+      - name: Upload container SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: url-shortener-sbom
+          path: url-shortener-sbom.cdx.json
+
       - name: Build and publish optimized image
+        id: publish
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -78,3 +153,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Attest container SBOM
+        if: github.event_name == 'push'
+        uses: actions/attest-sbom@v3
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          sbom-path: url-shortener-sbom.cdx.json
+          push-to-registry: true
+
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
