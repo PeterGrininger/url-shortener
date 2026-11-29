@@ -6,7 +6,8 @@ A small ASP.NET Core 10 API for creating and managing short URLs. Data is stored
 - PostgreSQL 17 with EF Core and a checked-in migration
 - Two Dockerfiles for comparison: one intentionally inefficient and one optimized
 - Docker Compose starts the API and database together
-- GitHub Actions validates the code, builds the optimized image, and publishes it to GitHub Container Registry (GHCR)
+- GitHub Actions validates the code, scans dependencies and files, builds the optimized image, and publishes it to GitHub Container Registry (GHCR)
+- Container images receive a CycloneDX SBOM and GitHub build attestations
 
 The sample links `/dotnet` and `/docker` are created on the first start.
 
@@ -80,12 +81,16 @@ Both images contain only the API. For a complete setup with the database, use th
 
 The workflow is located at `.github/workflows/publish.yml` and runs for pull requests and pushes to `main`:
 
-1. The `validate` job restores NuGet packages, checks formatting with `dotnet format`, and creates a Release build.
-2. After validation succeeds, `build-and-push` builds the image with `Dockerfile.optimized`.
-3. Pull requests only build the image. Pushes publish it to GitHub Container Registry (GHCR).
-4. Branch and commit SHA tags are published; pushes to the default branch also receive the `latest` tag.
+1. The `validate` job restores NuGet packages, scans transitive .NET dependencies, checks formatting with `dotnet format`, and creates a Release build.
+2. Trivy scans backend files and the built container image. The SARIF reports are uploaded to GitHub Code Scanning, and raw reports are also kept as workflow artifacts.
+3. Trivy creates a CycloneDX SBOM for the container image. The SBOM is uploaded as a workflow artifact and attested to the published image.
+4. After validation succeeds, `build-and-push` builds the image with `Dockerfile.optimized`.
+5. Pull requests only build the image. Pushes publish it to GitHub Container Registry (GHCR) and attach the SBOM and build provenance attestations.
+6. Branch and commit SHA tags are published; pushes to the default branch also receive the `latest` tag.
 
-There is currently no separate test project in the repository. The pipeline therefore runs formatting and build checks, but no automated application tests.
+The vulnerability and SBOM reports currently report findings for review. They do not stop the workflow unless a later step fails. There is currently no separate test project, so the pipeline runs dependency scans, file and container scans, formatting, build checks, SBOM generation, and attestation rather than automated application tests.
+
+The workflow uses `aquasecurity/trivy-action@v0.36.0` for filesystem scans, container-image scans, and CycloneDX SBOM generation.
 
 The published image is publicly available at:
 
